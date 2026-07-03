@@ -1,0 +1,16 @@
+{
+  "repos": [
+    {
+      "id": "frontend",
+      "repo": "myorg/my-frontend",
+      "purpose": "Customer-facing web application (React/TypeScript).",
+      "whenToUse": "UI bugs, client-side features, styling, and browser behavior."
+    },
+    {
+      "id": "api",
+      "repo": "myorg/my-api",
+      "purpose": "Backend REST API, database migrations, and server-side business logic.",
+      "whenToUse": "API endpoints, auth, persistence, background jobs, and server-only fixes."
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "name": "github-issue-cursor-bot",
+  "version": "1.0.0",
+  "description": "Poll GitHub issues and trigger Cursor to fix, commit, and open PRs",
+  "main": "dist/github-issue-bot.js",
+  "bin": {
+    "github-issue-bot": "./bin/github-issue-bot.mjs",
+    "create-linked-issue": "./bin/create-linked-issue.mjs"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx watch src/github-issue-bot.ts",
+    "start": "tsx src/github-issue-bot.ts",
+    "start:github-issues": "tsx src/github-issue-bot.ts",
+    "start:prod": "npm run build && node dist/github-issue-bot.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@cursor/sdk": "^1.0.17",
+    "dotenv": "^17.4.2"
+  },
+  "devDependencies": {
+    "@types/node": "^25.9.1",
+    "tsx": "^4.22.4",
+    "typescript": "^6.0.3"
+  }
+}
