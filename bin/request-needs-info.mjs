@@ -5,12 +5,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const entry = path.join(root, "src", "github-issue-bot.ts");
-const distEntry = path.join(root, "dist", "github-issue-bot.js");
+const entry = path.join(root, "src", "request-needs-info.ts");
+const distEntry = path.join(root, "dist", "request-needs-info.js");
 const tsxBin = path.join(root, "node_modules", ".bin", "tsx");
 
-function runNode(scriptPath) {
-  const result = spawnSync(process.execPath, [scriptPath], {
+function runNode(scriptPath, args) {
+  const result = spawnSync(process.execPath, [scriptPath, ...args], {
     stdio: "inherit",
     env: process.env,
     cwd: process.cwd(),
@@ -18,25 +18,26 @@ function runNode(scriptPath) {
   process.exit(result.status ?? 1);
 }
 
-function runTsx() {
-  const result = spawnSync(tsxBin, [entry], {
+function runTsx(args) {
+  const result = spawnSync(tsxBin, [entry, ...args], {
     stdio: "inherit",
     env: process.env,
     cwd: process.cwd(),
   });
   process.exit(result.status ?? 1);
 }
+
+const args = process.argv.slice(2);
 
 if (existsSync(distEntry)) {
-  runNode(distEntry);
+  runNode(distEntry, args);
 } else if (existsSync(tsxBin)) {
-  runTsx();
+  runTsx(args);
 } else {
   console.error(
-    "github-issue-bot is not ready to run. From the project directory, run:\n" +
+    "request-needs-info is not ready to run. From the project directory, run:\n" +
       "  npm install\n" +
-      "  npm run build   # optional, enables node dist/...\n" +
-      "  npm run start:github-issues",
+      "  npm run build",
   );
   process.exit(1);
 }

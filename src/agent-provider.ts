@@ -8,6 +8,7 @@ import {
   type AutomationRuntime,
   type CursorConfig,
 } from "./cursor-controls.js";
+import type { AgentPromptOptions } from "./agent-prompt.js";
 import type { GitHubIssue, IssueMode } from "./github-controls.js";
 import type { RunAgentOptions } from "./agent-session.js";
 
@@ -22,11 +23,7 @@ export type IssueAgentControls = {
     issue: GitHubIssue,
     repository: string,
     mode: IssueMode,
-    options?: {
-      planOutputPath?: string;
-      latestPlanComment?: string;
-      linkedReposPrompt?: string;
-    },
+    options?: AgentPromptOptions,
   ): string;
   runAgent(
     prompt: string,

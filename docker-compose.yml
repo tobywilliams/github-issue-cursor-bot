@@ -1,0 +1,43 @@
+services:
+  bot:
+    build: .
+    image: github-issue-claude-bot:local
+    container_name: github-issue-claude-bot
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-3847}:3847"
+    env_file:
+      - .env
+    environment:
+      LLM_PROVIDER: claude
+      CLAUDE_BARE_MODE: "false"
+      CLAUDE_BIN: claude
+      HOME: /home/bot
+      BOT_DATABASE_PATH: /app/data/bot.db
+      GITHUB_ISSUE_WORKTREE_ROOT: /app/worktrees
+      WEB_PORT: "3847"
+      RUNNING_IN_DOCKER: "1"
+      # Seed the first monitored repo on first launch (container path).
+      # GITHUB_REPO_PATH: /repos/my-repo
+      # GITHUB_TARGET_REPO: owner/my-repo
+      # GITHUB_BASE_BRANCH: main
+      # Auth (prefer .env): GH_TOKEN + CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`.
+      # Do NOT set ANTHROPIC_API_KEY here — it can override work-plan OAuth billing.
+    volumes:
+      - ./data:/app/data
+      - ./worktrees:/app/worktrees
+      - ./repos:/repos
+      # Optional Claude session/cache dir. Primary auth is CLAUDE_CODE_OAUTH_TOKEN in .env.
+      - ./claude-home:/home/bot/.claude
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3847/api/status').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s

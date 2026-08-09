@@ -3,15 +3,38 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { AGENT_SESSION_FILENAME } from "./agent-session.js";
 import {
+  extractNeedsInfoReplies,
+  hasNeedsInfoReply,
+  type IssueComment,
+} from "./needs-info.js";
+import {
+  commentMentionsBot,
+  extractIssueNumberFromIssueUrl,
+  formatMentionInstruction,
+  groupMentionCommentsByIssue,
+  isBotAuthoredComment,
+  isPullRequestIssue,
+  type MentionCandidate,
+  type MentionComment,
+  type PullRequestRefs,
+} from "./github-mentions.js";
+import {
   resolveDevelopmentBaseBranch,
   type OpenPullRequestRef,
 } from "./resolve-development-base-branch.js";
+import {
+  getOriginRemoteUrl,
+  isSshGitRemote,
+  shouldWarnAboutSshRemotes,
+  sshRemoteWarning,
+} from "./repo-validation.js";
 
 export type GitHubIssue = {
   number: number;
   title: string;
   body?: string | null;
   html_url?: string;
+  updated_at?: string;
   labels?: Array<{ name?: string }>;
   pull_request?: Record<string, unknown>;
 };
@@ -22,8 +45,18 @@ type RepoInfo = {
 };
 
 type IssueCommentsPayload = {
-  comments?: Array<{ body?: string }>;
+  comments?: Array<{ body?: string; author?: { login?: string } }>;
 };
+
+type RestIssueComment = {
+  id?: number;
+  body?: string;
+  user?: { login?: string };
+  created_at?: string;
+  issue_url?: string;
+};
+
+export type { MentionCandidate, MentionComment, PullRequestRefs };
 
 export type IssueMode = "plan" | "development";
 export type PlanState = "not_started" | "completed";
@@ -35,6 +68,7 @@ export type GitHubLabelConfig = {
   developmentTriggeredLabel: string;
   processingLabel: string;
   errorLabel: string;
+  needsInfoLabel: string;
 };
 
 export type RuntimeRepo = {
@@ -91,6 +125,13 @@ function quoteForSingleQuotes(text: string): string {
 
 const AUTO_ISSUE_BRANCH_GLOB = "auto/issue-*";
 
+export function isGitHubRateLimitError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /API rate limit exceeded|HTTP 403:.*rate limit|secondary rate limit/i.test(
+    message,
+  );
+}
+
 export function slugify(text: string): string {
   return text
     .toLowerCase()
@@ -103,6 +144,13 @@ export class GitHubControls {
   constructor(
     private readonly labels: GitHubLabelConfig,
     private runtime: RuntimeRepo,
+    private readonly activityLogger?:
+      | ((
+          level: "info" | "success" | "warn" | "error",
+          message: string,
+          repo?: string | null,
+          details?: unknown,
+        ) => void),
   ) {}
 
   getRuntime(): RuntimeRepo {
@@ -239,6 +287,226 @@ export class GitHubControls {
     );
   }
 
+  hasNeedsInfoLabel(issue: GitHubIssue): boolean {
+    const labels = issue.labels ?? [];
+    return labels.some(
+      (label) =>
+        label.name?.toLowerCase() === this.labels.needsInfoLabel.toLowerCase(),
+    );
+  }
+
+  async getIssueComments(issueNumber: number): Promise<IssueComment[]> {
+    const payload = await runGhJson<IssueCommentsPayload>(
+      [
+        "issue",
+        "view",
+        String(issueNumber),
+        "--repo",
+        this.runtime.repo,
+        "--json",
+        "comments",
+      ],
+      process.cwd(),
+    );
+
+    return (payload.comments ?? []).map((comment) => ({
+      body: comment.body?.trim() ?? "",
+      authorLogin: comment.author?.login,
+    }));
+  }
+
+  async getIssue(issueNumber: number): Promise<GitHubIssue> {
+    return await runGhJson<GitHubIssue>(
+      ["api", `repos/${this.runtime.repo}/issues/${issueNumber}`],
+      process.cwd(),
+    );
+  }
+
+  async getPullRequestRefs(issueNumber: number): Promise<PullRequestRefs> {
+    const pr = await runGhJson<{
+      number?: number;
+      url?: string;
+      headRefName?: string;
+      baseRefName?: string;
+      isCrossRepository?: boolean;
+    }>(
+      [
+        "pr",
+        "view",
+        String(issueNumber),
+        "--repo",
+        this.runtime.repo,
+        "--json",
+        "number,url,headRefName,baseRefName,isCrossRepository",
+      ],
+      process.cwd(),
+    );
+
+    const headRefName = pr.headRefName?.trim();
+    const baseRefName = pr.baseRefName?.trim();
+    if (!headRefName || !baseRefName) {
+      throw new Error(
+        `Could not resolve head/base refs for pull request #${issueNumber}.`,
+      );
+    }
+
+    return {
+      number: pr.number ?? issueNumber,
+      url: pr.url?.trim() || `https://github.com/${this.runtime.repo}/pull/${issueNumber}`,
+      headRefName,
+      baseRefName,
+      isCrossRepository: Boolean(pr.isCrossRepository),
+    };
+  }
+
+  async resolveAuthenticatedLogin(): Promise<string> {
+    const user = await runGhJson<{ login?: string }>(
+      ["api", "user"],
+      process.cwd(),
+    );
+    const login = user.login?.trim();
+    if (!login) {
+      throw new Error("Could not resolve authenticated GitHub username via gh api user.");
+    }
+    return login;
+  }
+
+  async listRecentIssueComments(perPage = 100): Promise<MentionComment[]> {
+    const comments = await runGhJson<RestIssueComment[]>(
+      [
+        "api",
+        `repos/${this.runtime.repo}/issues/comments?sort=updated&direction=desc&per_page=${perPage}`,
+      ],
+      process.cwd(),
+    );
+
+    const results: MentionComment[] = [];
+    for (const comment of comments) {
+      if (typeof comment.id !== "number" || !comment.issue_url) {
+        continue;
+      }
+      const issueNumber = extractIssueNumberFromIssueUrl(comment.issue_url);
+      if (issueNumber === null) {
+        continue;
+      }
+      results.push({
+        id: comment.id,
+        issueNumber,
+        body: comment.body?.trim() ?? "",
+        authorLogin: comment.user?.login,
+        createdAt: comment.created_at,
+      });
+    }
+    return results;
+  }
+
+  async listMentionTriggeredIssues(
+    botLogin: string,
+    options: {
+      isProcessed: (commentId: number) => boolean;
+    },
+  ): Promise<MentionCandidate[]> {
+    const recent = await this.listRecentIssueComments();
+    const unprocessedMentions: MentionComment[] = [];
+
+    for (const comment of recent) {
+      if (options.isProcessed(comment.id)) {
+        continue;
+      }
+      if (isBotAuthoredComment(comment.authorLogin, botLogin, comment.body)) {
+        continue;
+      }
+      if (!commentMentionsBot(comment.body, botLogin)) {
+        continue;
+      }
+      unprocessedMentions.push(comment);
+    }
+
+    if (unprocessedMentions.length === 0) {
+      return [];
+    }
+
+    const byIssue = groupMentionCommentsByIssue(unprocessedMentions);
+    const candidates: MentionCandidate[] = [];
+
+    for (const [issueNumber, comments] of byIssue) {
+      let issue: GitHubIssue;
+      try {
+        issue = await this.getIssue(issueNumber);
+      } catch (error) {
+        this.activityLogger?.(
+          "warn",
+          `Could not load issue #${issueNumber} for mention trigger: ${String(error)}`,
+          this.runtime.repo,
+        );
+        continue;
+      }
+
+      // Closed issues / merged PRs can still appear via the comments endpoint.
+      const state = (issue as GitHubIssue & { state?: string }).state;
+      if (state && state !== "open") {
+        continue;
+      }
+
+      if (this.hasProcessingLabel(issue)) {
+        continue;
+      }
+      if (this.hasErrorLabel(issue)) {
+        continue;
+      }
+      // Issue mentions skip after a successful run; PR mentions stay re-triggerable
+      // so maintainers can ask for follow-up changes on the same PR.
+      if (!isPullRequestIssue(issue) && this.hasTriggeredLabel(issue)) {
+        continue;
+      }
+      if (this.hasNeedsInfoLabel(issue)) {
+        continue;
+      }
+
+      let pullRequest: PullRequestRefs | undefined;
+      if (isPullRequestIssue(issue)) {
+        try {
+          pullRequest = await this.getPullRequestRefs(issueNumber);
+        } catch (error) {
+          this.activityLogger?.(
+            "warn",
+            `Could not load pull request #${issueNumber} for mention trigger: ${String(error)}`,
+            this.runtime.repo,
+          );
+          continue;
+        }
+
+        if (pullRequest.isCrossRepository) {
+          this.activityLogger?.(
+            "warn",
+            `Skipping @mention on fork PR #${issueNumber}; bot can only push to same-repo branches.`,
+            this.runtime.repo,
+          );
+          continue;
+        }
+      }
+
+      candidates.push({
+        issue,
+        mentionInstruction: formatMentionInstruction(comments, {
+          isPullRequest: Boolean(pullRequest),
+        }),
+        commentIds: comments.map((comment) => comment.id),
+        pullRequest,
+      });
+    }
+
+    return candidates;
+  }
+
+  async getNeedsInfoReplies(issueNumber: number): Promise<string> {
+    return extractNeedsInfoReplies(await this.getIssueComments(issueNumber));
+  }
+
+  async hasNeedsInfoReply(issueNumber: number): Promise<boolean> {
+    return hasNeedsInfoReply(await this.getIssueComments(issueNumber));
+  }
+
   async resolveRuntimeRepo(
     repoPath: string,
     repoOverride: string,
@@ -250,8 +518,15 @@ export class GitHubControls {
       await runCommand("git", ["rev-parse", "--is-inside-work-tree"], resolvedPath);
     } catch {
       throw new Error(
-        `Not a git repository: ${resolvedPath}. Set GITHUB_REPO_PATH to your local clone (e.g. grip-client).`,
+        `Not a git repository: ${resolvedPath}. Set GITHUB_REPO_PATH to your local clone (e.g. /repos/my-repo in Docker).`,
       );
+    }
+
+    if (shouldWarnAboutSshRemotes()) {
+      const originUrl = await getOriginRemoteUrl(resolvedPath);
+      if (originUrl && isSshGitRemote(originUrl)) {
+        console.warn(sshRemoteWarning(resolvedPath, originUrl));
+      }
     }
 
     if (repoOverride) {
@@ -284,84 +559,90 @@ export class GitHubControls {
   async ensureWorkflowLabelsExist(): Promise<void> {
     const { repo } = this.runtime;
 
-    await runCommand(
-      "gh",
-      [
-        "label",
-        "create",
-        this.labels.planCompletedLabel,
-        "--repo",
-        repo,
-        "--color",
-        "0E8A16",
-        "--description",
-        "Issue has a generated implementation plan",
-        "--force",
-      ],
-      process.cwd(),
-    ).catch((error) => {
-      console.error("Could not ensure plan-completed label exists:", error);
-    });
+    const desiredLabels: Array<{
+      name: string;
+      color: string;
+      description: string;
+    }> = [
+      {
+        name: this.labels.planCompletedLabel,
+        color: "0E8A16",
+        description: "Issue has a generated implementation plan",
+      },
+      {
+        name: this.labels.developmentTriggeredLabel,
+        color: "A371F7",
+        description: "Issue has been picked up for development",
+      },
+      {
+        name: this.labels.processingLabel,
+        color: "FBCA04",
+        description:
+          "Issue is currently being processed by Cursor automation",
+      },
+      {
+        name: this.labels.errorLabel,
+        color: "D73A4A",
+        description: "Automation failed; remove this label to retry",
+      },
+      {
+        name: this.labels.needsInfoLabel,
+        color: "FEF2C0",
+        description:
+          "Waiting for maintainer replies before automation continues",
+      },
+    ];
 
-    await runCommand(
-      "gh",
-      [
-        "label",
-        "create",
-        this.labels.developmentTriggeredLabel,
-        "--repo",
-        repo,
-        "--color",
-        "A371F7",
-        "--description",
-        "Issue has been picked up for development",
-        "--force",
-      ],
+    const existing = await runGhJson<Array<{ name?: string }>>(
+      ["label", "list", "--repo", repo, "--limit", "100", "--json", "name"],
       process.cwd(),
-    ).catch((error) => {
-      console.error(
-        "Could not ensure development-triggered label exists:",
-        error,
-      );
-    });
+    );
+    const existingNames = new Set(
+      existing
+        .map((label) => label.name?.trim().toLowerCase())
+        .filter((name): name is string => Boolean(name)),
+    );
 
-    await runCommand(
-      "gh",
-      [
-        "label",
-        "create",
-        this.labels.processingLabel,
-        "--repo",
-        repo,
-        "--color",
-        "FBCA04",
-        "--description",
-        "Issue is currently being processed by Cursor automation",
-        "--force",
-      ],
-      process.cwd(),
-    ).catch((error) => {
-      console.error("Could not ensure processing label exists:", error);
-    });
+    for (const label of desiredLabels) {
+      if (existingNames.has(label.name.toLowerCase())) {
+        continue;
+      }
 
-    await runCommand(
-      "gh",
+      try {
+        await runCommand(
+          "gh",
+          [
+            "label",
+            "create",
+            label.name,
+            "--repo",
+            repo,
+            "--color",
+            label.color,
+            "--description",
+            label.description,
+          ],
+          process.cwd(),
+        );
+      } catch (error) {
+        // Another process may have created it between list and create.
+        if (/already exists/i.test(String(error))) {
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+
+  async listProcessingIssues(): Promise<GitHubIssue[]> {
+    const label = encodeURIComponent(this.labels.processingLabel);
+    return await runGhJson<GitHubIssue[]>(
       [
-        "label",
-        "create",
-        this.labels.errorLabel,
-        "--repo",
-        repo,
-        "--color",
-        "D73A4A",
-        "--description",
-        "Automation failed; remove this label to retry",
-        "--force",
+        "api",
+        `repos/${this.runtime.repo}/issues?state=open&labels=${label}&per_page=100`,
       ],
       process.cwd(),
-    ).catch((error) => {
-      console.error("Could not ensure error label exists:", error);
-    });
+    );
   }
 
   async listCandidateIssues(): Promise<GitHubIssue[]> {
@@ -370,30 +651,42 @@ export class GitHubControls {
       process.cwd(),
     );
 
-    return issues.filter((issue) => {
+    const candidates: GitHubIssue[] = [];
+
+    for (const issue of issues) {
       if (issue.pull_request) {
-        return false;
+        continue;
       }
 
       if (this.hasProcessingLabel(issue)) {
-        return false;
+        continue;
       }
 
       if (this.hasErrorLabel(issue)) {
-        return false;
+        continue;
       }
 
       const mode = this.getIssueMode(issue);
       if (!mode) {
-        return false;
+        continue;
       }
 
-      if (mode === "plan") {
-        return this.getPlanState(issue) !== "completed";
+      if (this.hasNeedsInfoLabel(issue)) {
+        if (!(await this.hasNeedsInfoReply(issue.number))) {
+          continue;
+        }
+      } else if (mode === "plan") {
+        if (this.getPlanState(issue) === "completed") {
+          continue;
+        }
+      } else if (this.hasTriggeredLabel(issue)) {
+        continue;
       }
 
-      return !this.hasTriggeredLabel(issue);
-    });
+      candidates.push(issue);
+    }
+
+    return candidates;
   }
 
   async addIssueLabel(issueNumber: number, label: string): Promise<void> {
@@ -437,6 +730,61 @@ export class GitHubControls {
       ],
       process.cwd(),
     );
+
+    // Ensure the dashboard activity log includes every comment posted by the bot
+    // (PR comments are also "issue comments" via `gh issue comment`).
+    const previewLimit = 2000;
+    const preview =
+      body.length > previewLimit
+        ? `${body.slice(0, previewLimit)}\n\n...[truncated ${body.length - previewLimit} chars]`
+        : body;
+    this.activityLogger?.(
+      "success",
+      `Posted issue comment on #${issueNumber}.`,
+      this.runtime.repo,
+      preview,
+    );
+  }
+
+  /**
+   * Acknowledge an issue/PR comment with a reaction (default: eyes).
+   * Idempotent: ignores "already reacted" API errors.
+   */
+  async reactToIssueComment(
+    commentId: number,
+    content: "eyes" | "+1" | "-1" | "laugh" | "confused" | "heart" | "hooray" | "rocket" = "eyes",
+  ): Promise<void> {
+    try {
+      await runCommand(
+        "gh",
+        [
+          "api",
+          "--method",
+          "POST",
+          "-H",
+          "Accept: application/vnd.github+json",
+          `repos/${this.runtime.repo}/issues/comments/${commentId}/reactions`,
+          "-f",
+          `content=${content}`,
+        ],
+        process.cwd(),
+      );
+    } catch (error) {
+      const message = String(error);
+      if (/already|422|Conflict/i.test(message)) {
+        return;
+      }
+      throw error;
+    }
+  }
+
+  async reactToIssueComments(
+    commentIds: number[],
+    content: "eyes" | "+1" | "-1" | "laugh" | "confused" | "heart" | "hooray" | "rocket" = "eyes",
+  ): Promise<void> {
+    for (const commentId of commentIds) {
+      await this.reactToIssueComment(commentId, content);
+    }
   }
 
   async getLatestPlanComment(issueNumber: number): Promise<string> {
@@ -521,6 +869,14 @@ export class GitHubControls {
     );
   }
 
+  async fetchBranch(branchName: string): Promise<void> {
+    await runCommand(
+      "git",
+      ["fetch", "origin", branchName],
+      this.runtime.repoPath,
+    );
+  }
+
   async addWorktree(worktreePath: string): Promise<void> {
     await runCommand(
       "git",
@@ -530,6 +886,29 @@ export class GitHubControls {
         "--detach",
         worktreePath,
         `origin/${this.runtime.baseBranch}`,
+      ],
+      this.runtime.repoPath,
+    );
+  }
+
+  /**
+   * Create a worktree checked out to an existing remote branch (e.g. a PR head).
+   * Uses -B so a local branch of the same name tracks origin/{branchName}.
+   */
+  async addWorktreeForBranch(
+    worktreePath: string,
+    branchName: string,
+  ): Promise<void> {
+    await this.fetchBranch(branchName);
+    await runCommand(
+      "git",
+      [
+        "worktree",
+        "add",
+        "-B",
+        branchName,
+        worktreePath,
+        `origin/${branchName}`,
       ],
       this.runtime.repoPath,
     );
@@ -559,7 +938,7 @@ export class GitHubControls {
     worktreePath: string,
     branchName: string,
     issue: GitHubIssue,
-  ): Promise<void> {
+  ): Promise<{ url?: string; number?: number }> {
     const { repo, baseBranch } = this.runtime;
     const prTitle = `Fix #${issue.number}: ${issue.title}`;
     const prBody = [
@@ -570,7 +949,7 @@ export class GitHubControls {
       "This PR was generated by the GitHub issue monitor + Cursor agent workflow.",
     ].join("\n");
 
-    await runCommand(
+    const stdout = await runCommand(
       "bash",
       [
         "-lc",
@@ -578,6 +957,13 @@ export class GitHubControls {
       ],
       worktreePath,
     );
+
+    const urlMatch = stdout.match(/https:\/\/github\.com\/[^\s]+/);
+    const url = urlMatch?.[0];
+    const numberMatch = url?.match(/\/pull\/(\d+)/);
+    const number = numberMatch ? Number(numberMatch[1]) : undefined;
+
+    return { url, number };
   }
 
   async markPlanCompleted(issueNumber: number): Promise<void> {
@@ -591,6 +977,16 @@ export class GitHubControls {
     await this.addIssueLabel(
       issueNumber,
       this.labels.developmentTriggeredLabel,
+    );
+  }
+
+  async markNeedsInfo(issueNumber: number): Promise<void> {
+    await this.addIssueLabel(issueNumber, this.labels.needsInfoLabel);
+  }
+
+  async clearNeedsInfo(issueNumber: number): Promise<void> {
+    await this.removeIssueLabel(issueNumber, this.labels.needsInfoLabel).catch(
+      () => {},
     );
   }
 

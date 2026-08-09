@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { GitHubIssue, IssueMode } from "./github-controls.js";
+import { formatNeedsInfoRepliesForPrompt } from "./needs-info.js";
 
 export const AGENT_SESSION_FILENAME = ".cursor-issue-bot-session.json";
 
@@ -65,11 +66,15 @@ export function buildResumeAgentPrompt(
   options: {
     planOutputPath?: string;
     linkedReposPrompt?: string;
+    needsInfoReplies?: string;
+    mentionInstruction?: string;
+    existingPullRequest?: boolean;
   } = {},
 ): string {
+  const target = options.existingPullRequest ? "pull request" : "issue";
   const lines = [
     "Resume this interrupted agent session.",
-    `Continue working on GitHub issue #${issue.number}: ${issue.title ?? "(untitled)"}.`,
+    `Continue working on GitHub ${target} #${issue.number}: ${issue.title ?? "(untitled)"}.`,
     "Pick up exactly where you left off; do not restart from scratch.",
     "",
     ...(mode === "plan"
@@ -79,9 +84,14 @@ export function buildResumeAgentPrompt(
           "- Do not run git commit, git push, or create PRs.",
         ]
       : [
-          "- Continue implementing the fix.",
+          "- Continue implementing the requested changes.",
           "- Do not run git commit, git push, or create PRs.",
-          "- Leave file changes in the worktree for another process to commit.",
+          options.existingPullRequest
+            ? "- Leave file changes in the worktree for another process to commit and push to the existing PR branch."
+            : "- Leave file changes in the worktree for another process to commit.",
+          ...(options.existingPullRequest
+            ? ["- Do not open a new pull request."]
+            : []),
         ]),
   ];
 
@@ -95,6 +105,14 @@ export function buildResumeAgentPrompt(
 
   if (options.linkedReposPrompt) {
     lines.push("", options.linkedReposPrompt);
+  }
+
+  if (options.needsInfoReplies?.trim()) {
+    lines.push("", formatNeedsInfoRepliesForPrompt(options.needsInfoReplies));
+  }
+
+  if (mode === "development" && options.mentionInstruction?.trim()) {
+    lines.push("", options.mentionInstruction.trim());
   }
 
   return lines.join("\n");

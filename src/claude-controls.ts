@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { shouldPreserveWorktreeOnError } from "./agent-errors.js";
-import { buildAgentPrompt } from "./agent-prompt.js";
+import { buildAgentPrompt, type AgentPromptOptions } from "./agent-prompt.js";
 import type { GitHubIssue, IssueMode } from "./github-controls.js";
 import type { RunAgentOptions } from "./agent-session.js";
 
@@ -105,11 +105,7 @@ export class ClaudeControls {
     issue: GitHubIssue,
     repository: string,
     mode: IssueMode,
-    options: {
-      planOutputPath?: string;
-      latestPlanComment?: string;
-      linkedReposPrompt?: string;
-    } = {},
+    options: AgentPromptOptions = {},
   ): string {
     return buildAgentPrompt(issue, repository, mode, options);
   }

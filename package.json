@@ -2,17 +2,17 @@
   "name": "github-issue-cursor-bot",
   "version": "1.0.0",
   "description": "Poll GitHub issues and trigger Cursor to fix, commit, and open PRs",
-  "main": "dist/github-issue-bot.js",
+  "main": "dist/web-ui.js",
   "bin": {
-    "github-issue-bot": "./bin/github-issue-bot.mjs",
-    "create-linked-issue": "./bin/create-linked-issue.mjs"
+    "create-linked-issue": "./bin/create-linked-issue.mjs",
+    "request-needs-info": "./bin/request-needs-info.mjs",
+    "github-issue-bot-ui": "./bin/web-ui.mjs"
   },
   "scripts": {
     "build": "tsc",
-    "dev": "tsx watch src/github-issue-bot.ts",
-    "start": "tsx src/github-issue-bot.ts",
-    "start:github-issues": "tsx src/github-issue-bot.ts",
-    "start:prod": "npm run build && node dist/github-issue-bot.js",
+    "start": "tsx src/web-ui.ts",
+    "web": "tsx src/web-ui.ts",
+    "web:prod": "npm run build && node dist/web-ui.js",
     "typecheck": "tsc --noEmit"
   },
   "keywords": [],
@@ -21,9 +21,13 @@
   "type": "module",
   "dependencies": {
     "@cursor/sdk": "^1.0.17",
-    "dotenv": "^17.4.2"
+    "better-sqlite3": "^12.11.1",
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/express": "^5.0.6",
     "@types/node": "^25.9.1",
     "tsx": "^4.22.4",
     "typescript": "^6.0.3"

@@ -1,5 +1,5 @@
 import { Agent } from "@cursor/sdk";
-import { buildAgentPrompt } from "./agent-prompt.js";
+import { buildAgentPrompt, type AgentPromptOptions } from "./agent-prompt.js";
 import type { RunAgentOptions } from "./agent-session.js";
 import type { GitHubIssue, IssueMode } from "./github-controls.js";
 
@@ -13,6 +13,9 @@ export type CursorConfig = {
 export type AutomationRuntime = {
   repository: string;
   baseBranch: string;
+  headBranch?: string;
+  isPullRequest?: boolean;
+  pullRequestUrl?: string;
 };
 
 export class CursorAgentRunError extends Error {
@@ -51,11 +54,7 @@ export class CursorControls {
     issue: GitHubIssue,
     repository: string,
     mode: IssueMode,
-    options: {
-      planOutputPath?: string;
-      latestPlanComment?: string;
-      linkedReposPrompt?: string;
-    } = {},
+    options: AgentPromptOptions = {},
   ): string {
     return buildAgentPrompt(issue, repository, mode, options);
   }
@@ -76,6 +75,13 @@ export class CursorControls {
       mode,
       repository: runtime.repository,
       baseBranch: runtime.baseBranch,
+      ...(runtime.headBranch ? { headBranch: runtime.headBranch } : {}),
+      ...(runtime.isPullRequest
+        ? {
+            isPullRequest: true,
+            pullRequestUrl: runtime.pullRequestUrl ?? issue.html_url ?? "",
+          }
+        : {}),
       issue: {
         number: issue.number,
         title: issue.title,

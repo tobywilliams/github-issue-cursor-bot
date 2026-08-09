@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GitHub Issue Bot</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="header">
+        <div class="header-brand">
+          <div class="logo">⚡</div>
+          <div>
+            <h1>GitHub Issue Bot</h1>
+            <p class="subtitle">Control panel for issue automation</p>
+          </div>
+        </div>
+        <div class="header-status" id="header-status">
+          <span class="status-dot stopped"></span>
+          <span id="status-text">Loading…</span>
+        </div>
+      </header>
+
+      <nav class="tabs">
+        <button class="tab active" data-tab="dashboard">Dashboard</button>
+        <button class="tab" data-tab="claude">Claude Usage</button>
+        <button class="tab" data-tab="repos">Repositories</button>
+        <button class="tab" data-tab="linked">Linked Repos</button>
+        <button class="tab" data-tab="settings">Settings</button>
+      </nav>
+
+      <main>
+        <section class="panel active" id="panel-dashboard">
+          <div class="cards">
+            <article class="card">
+              <h3>Bot status</h3>
+              <dl class="stats" id="bot-stats"></dl>
+              <div class="actions">
+                <button
+                  class="btn primary toggle-bot stopped"
+                  id="btn-toggle-bot"
+                  type="button"
+                  aria-pressed="false"
+                  title="Bot is stopped — click to start"
+                >
+                  <span class="toggle-dot" aria-hidden="true"></span>
+                  <span class="toggle-label">Start bot</span>
+                </button>
+                <button class="btn" id="btn-reload-bot">Reload config</button>
+                <button class="btn danger" id="btn-kill-app">Kill app</button>
+              </div>
+            </article>
+            <article class="card">
+              <div class="card-header-row">
+                <h3>Active issues</h3>
+                <div class="card-header-actions">
+                  <span class="issue-summary muted" id="active-issues-summary"></span>
+                  <button class="btn small danger hidden" id="btn-clear-orphans" type="button">
+                    Clear orphans
+                  </button>
+                </div>
+              </div>
+              <ul class="issue-list" id="active-issues"></ul>
+              <div class="recent-completions" id="recent-completions"></div>
+            </article>
+          </div>
+          <article class="card full">
+            <h3>Activity log</h3>
+            <ul class="activity-log" id="activity-log"></ul>
+          </article>
+        </section>
+
+        <section class="panel" id="panel-claude">
+          <article class="card full">
+            <h3>Claude credentials & usage</h3>
+            <p class="subtitle">
+              This page is optional and only shows spend data when an Anthropic Admin API key is available for your org.
+            </p>
+            <div id="claude-status" class="claude-status"></div>
+          </article>
+        </section>
+
+        <section class="panel" id="panel-repos">
+          <div class="panel-header">
+            <div>
+              <h2>Monitored repositories</h2>
+              <p>Choose which local git folders the bot polls for labeled issues.</p>
+            </div>
+            <button class="btn primary" id="btn-add-repo">Add repository</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>GitHub repo</th>
+                  <th>Local path</th>
+                  <th>Base branch</th>
+                  <th>Active</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="repos-table"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel" id="panel-linked">
+          <div class="panel-header">
+            <div>
+              <h2>Linked repositories</h2>
+              <p>Cross-repo targets the agent can create sub-issues in during a run.</p>
+            </div>
+            <button class="btn primary" id="btn-add-linked">Add linked repo</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>GitHub repo</th>
+                  <th>Purpose</th>
+                  <th>Scope</th>
+                  <th>Active</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="linked-table"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel" id="panel-settings">
+          <div class="panel-header">
+            <div>
+              <h2>Configuration</h2>
+              <p>Settings are stored in SQLite. Environment variables still override on startup.</p>
+            </div>
+            <button class="btn primary" id="btn-save-settings">Save settings</button>
+          </div>
+          <form id="settings-form" class="settings-form"></form>
+        </section>
+      </main>
+    </div>
+
+    <dialog id="repo-dialog">
+      <form method="dialog" id="repo-form">
+        <h3 id="repo-dialog-title">Add repository</h3>
+        <input type="hidden" id="repo-id" />
+        <label>
+          Display name
+          <input type="text" id="repo-name" required />
+        </label>
+        <label>
+          Local path
+          <div class="input-row">
+            <input type="text" id="repo-path" required placeholder="/Users/you/projects/my-repo" />
+            <button type="button" class="btn" id="btn-validate-path">Validate</button>
+          </div>
+          <small id="repo-validation-msg"></small>
+        </label>
+        <label>
+          GitHub repo override
+          <input type="text" id="repo-github" placeholder="owner/repo (optional)" />
+        </label>
+        <label>
+          Base branch
+          <input type="text" id="repo-branch" value="main" />
+        </label>
+        <label class="checkbox">
+          <input type="checkbox" id="repo-enabled" checked />
+          Active — bot polls this repository
+        </label>
+        <div class="dialog-actions">
+          <button type="button" class="btn" id="repo-cancel">Cancel</button>
+          <button type="submit" class="btn primary">Save</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="linked-dialog">
+      <form method="dialog" id="linked-form">
+        <h3 id="linked-dialog-title">Add linked repository</h3>
+        <input type="hidden" id="linked-id" />
+        <label>
+          Short ID
+          <input type="text" id="linked-repo-id" required placeholder="api" />
+        </label>
+        <label>
+          GitHub repo
+          <input type="text" id="linked-github" required placeholder="owner/repo" />
+        </label>
+        <label>
+          Purpose
+          <textarea id="linked-purpose" required rows="2"></textarea>
+        </label>
+        <label>
+          When to use
+          <textarea id="linked-when" rows="2"></textarea>
+        </label>
+        <label>
+          Scope
+          <select id="linked-scope">
+            <option value="">Global (all monitored repos)</option>
+          </select>
+        </label>
+        <label class="checkbox">
+          <input type="checkbox" id="linked-enabled" checked />
+          Enabled
+        </label>
+        <div class="dialog-actions">
+          <button type="button" class="btn" id="linked-cancel">Cancel</button>
+          <button type="submit" class="btn primary">Save</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div class="toast-container" id="toasts"></div>
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>

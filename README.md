@@ -16,64 +16,65 @@ npm install
 cp .env.example .env
 ```
 
-3. Fill required values in `.env`:
+3. Fill required values in `.env` (secrets and deployment overrides). Most configuration is managed through the web UI after first launch.
 
-- `CURSOR_API_KEY`
-- `TRELLO_API_KEY`
-- `TRELLO_TOKEN`
-- `TRELLO_MODEL_ID` (your Trello board ID)
-- `PUBLIC_WEBHOOK_URL` (must be reachable by Trello, e.g. via ngrok or deployed URL)
-- `TARGET_LIST_ID` (the Trello list that should trigger Cursor)
-
-4. Start service:
+4. Start the web UI and bot:
 
 ```bash
-npm run start
+npm start
 ```
+
+Then open [http://localhost:3847](http://localhost:3847) (override with `WEB_PORT`).
+
+## Web control panel
+
+The browser UI stores monitored repositories, linked repos, and settings in a local **SQLite** database (`data/bot.db` by default). Use it to control which git folders the bot polls and to edit configuration without hand-editing JSON or env files.
+
+On first launch, existing `.env` values and `linked-repos.json` are imported into the database when present.
+
+The UI provides:
+
+- **Dashboard** — bot status, active issues (including orphaned processing locks), activity log, start/stop/reload
+- **Repositories** — add local git clones, enable/disable polling per repo
+- **Linked Repos** — cross-repo sub-issue targets (global or scoped to one monitored repo)
+- **Settings** — provider, GitHub labels, poll interval, API keys (secrets are masked)
+
+On startup the bot clears orphaned `GITHUB_PROCESSING_LABEL` locks (and leftover worktrees) left behind by a previous crash or kill. You can also use **Release** / **Clear orphans** on the dashboard at any time.
+
+Environment variables still override database values at runtime for secrets and deployment overrides.
+
+Optional:
+
+- `BOT_DATABASE_PATH` — custom SQLite file location
+- `WEB_PORT` — web UI port (default `3847`)
 
 ## GitHub issue monitor workflow
 
-Start the issue monitor (from the project directory):
+### Configuration
 
-```bash
-npm run start:github-issues
-```
+Configure the bot through the web UI:
 
-Run from another directory (e.g. your target repo clone):
+- Add monitored repositories (local git clone paths)
+- Set provider (`cursor` or `claude`), labels, and poll interval in Settings
+- Add API keys for Cursor or Claude as needed
 
-```bash
-# Option 1: compiled JS (run `npm run build` in the bot project first)
-LLM_PROVIDER=claude node ~/Projects/github-issue-cursor-bot/dist/github-issue-bot.js
-
-# Option 2: launcher script (uses tsx or dist automatically)
-LLM_PROVIDER=claude ~/Projects/github-issue-cursor-bot/bin/github-issue-bot.mjs
-
-# Option 3: tsx (no build step)
-LLM_PROVIDER=claude npx tsx ~/Projects/github-issue-cursor-bot/src/github-issue-bot.ts
-```
-
-Do not use `node` on the `.ts` source files directly — Node cannot resolve TypeScript imports.
-
-Required env vars for this flow:
+Key settings (also available as env vars):
 
 - `LLM_PROVIDER` — `cursor` (default) or `claude`
 - `CURSOR_API_KEY` (required when `LLM_PROVIDER=cursor` in local-worktree mode)
 - Claude Code CLI (required when `LLM_PROVIDER=claude`): `npm install -g @anthropic-ai/claude-code`
-
-Optional controls:
-
-- `GITHUB_TARGET_REPO` (`owner/repo`) override; if omitted, repo is inferred from `GITHUB_REPO_PATH` or launch directory
-- `GITHUB_REPO_PATH` local clone path for git worktree operations (required if bot runs outside the target repo)
 - `GITHUB_PLAN_ISSUE_LABEL` for issues that should run in plan mode (default `cursor-plan`)
 - `GITHUB_DEVELOPMENT_ISSUE_LABEL` for issues that should run in development mode (default `cursor-bot`)
 - `GITHUB_PLAN_COMPLETED_LABEL` label applied after plan mode posts an issue comment (default `cursor-plan-completed`)
 - `GITHUB_DEVELOPMENT_TRIGGERED_LABEL` label applied after development mode starts (default `cursor-bot-triggered`)
 - `GITHUB_PROCESSING_LABEL` label applied while an issue is being processed (default `cursor-bot-processing`); skipped by polling until removed
 - `GITHUB_ERROR_LABEL` label applied when automation fails (default `cursor-bot-error`); skipped by polling until removed to allow retry
+- `GITHUB_NEEDS_INFO_LABEL` label applied when the agent posts questions and waits for maintainer replies (default `cursor-bot-needs-info`); polling resumes automatically after you reply on the issue
+- `GITHUB_BOT_USERNAME` mention alias(es) for development triggers (no `@`, default `cursor-bot`); does not need to be a real GitHub user — use `@alias` or `/alias` in comments; comma-separated for multiple; empty falls back to `gh auth` login
+- `GITHUB_MENTION_TRIGGER_ENABLED` when `true` (default), tagging the bot on an open issue triggers development mode like adding `GITHUB_DEVELOPMENT_ISSUE_LABEL`
 - `GITHUB_BASE_BRANCH` (default `main`) — fallback branch for plan mode and development when no matching in-flight `auto/issue-*` feature branch is found
 - `GITHUB_POLL_INTERVAL_MS` (default `30000`, min `5000`)
 - `GITHUB_ISSUE_WORKTREE_ROOT` for temporary git worktrees
-- `GITHUB_LINKED_REPOS_CONFIG` path to a JSON file describing other repositories the agent may create sub-issues in (default `linked-repos.json` in the bot project root)
 - `CURSOR_AUTOMATION_WEBHOOK_URL` to trigger a Cursor Automation webhook instead of creating PRs locally (requires `LLM_PROVIDER=cursor`)
 - `CURSOR_AUTOMATION_WEBHOOK_SECRET` webhook token from the automation's **Generate auth header** button (`crsr_...` only; do not use `CURSOR_API_KEY` unless it is the same webhook token)
 - `CLAUDE_BIN` path to the Claude Code CLI (default `claude`)
@@ -94,22 +95,73 @@ Modes:
 
 How it behaves:
 
-1. Determines target repo from current working directory (or `GITHUB_TARGET_REPO` override).
-2. Polls open issues in that repo on an interval.
-3. Runs **plan mode** for issues with `GITHUB_PLAN_ISSUE_LABEL` that do not yet have `GITHUB_PLAN_COMPLETED_LABEL`, `GITHUB_ERROR_LABEL`, or `GITHUB_PROCESSING_LABEL`.
-4. Adds `GITHUB_PROCESSING_LABEL` when queueing, removes it when processing finishes (success or failure).
-5. On failure, posts an error comment and applies `GITHUB_ERROR_LABEL` so the issue is not retried until that label is removed.
-6. Plan mode generates a plan and posts it as a comment on the issue, then applies `GITHUB_PLAN_COMPLETED_LABEL`.
-7. Runs **development mode** for issues with `GITHUB_DEVELOPMENT_ISSUE_LABEL` that do not yet have `GITHUB_DEVELOPMENT_TRIGGERED_LABEL`, `GITHUB_ERROR_LABEL`, or `GITHUB_PROCESSING_LABEL`.
-8. In local-worktree mode, development uses the latest posted AI plan comment as implementation guidance.
-9. In local-worktree mode, development commits changes, pushes a branch, then runs `gh pr create`.
-10. In development mode, the bot may target an existing `auto/issue-*` feature branch instead of the default base when the issue references another issue (`#1234`) or shares significant title keywords with that branch (for stacked PR workflows).
-11. In local-worktree mode, it applies `GITHUB_DEVELOPMENT_TRIGGERED_LABEL` after starting development and cleans up the temporary worktree.
-12. In automation webhook mode, it sends issue context (including `mode` and resolved `baseBranch`) to your webhook and applies mode-progress labels.
+1. Polls open issues in each enabled monitored repository on an interval.
+2. Runs **plan mode** for issues with `GITHUB_PLAN_ISSUE_LABEL` that do not yet have `GITHUB_PLAN_COMPLETED_LABEL`, `GITHUB_ERROR_LABEL`, or `GITHUB_PROCESSING_LABEL`.
+3. Adds `GITHUB_PROCESSING_LABEL` when queueing, removes it when processing finishes (success or failure).
+4. On failure, posts an error comment and applies `GITHUB_ERROR_LABEL` so the issue is not retried until that label is removed.
+5. Plan mode generates a plan and posts it as a comment on the issue, then applies `GITHUB_PLAN_COMPLETED_LABEL`.
+6. Runs **development mode** for issues with `GITHUB_DEVELOPMENT_ISSUE_LABEL` that do not yet have `GITHUB_DEVELOPMENT_TRIGGERED_LABEL`, `GITHUB_ERROR_LABEL`, or `GITHUB_PROCESSING_LABEL`.
+7. In local-worktree mode, development uses the latest posted AI plan comment as implementation guidance.
+8. In local-worktree mode, development commits changes, pushes a branch, then runs `gh pr create`.
+9. In development mode, the bot may target an existing `auto/issue-*` feature branch instead of the default base when the issue references another issue (`#1234`) or shares significant title keywords with that branch (for stacked PR workflows).
+10. In local-worktree mode, it applies `GITHUB_DEVELOPMENT_TRIGGERED_LABEL` after starting development and cleans up the temporary worktree.
+11. In automation webhook mode, it sends issue context (including `mode` and resolved `baseBranch`) to your webhook and applies mode-progress labels.
+12. If the agent needs maintainer input, it posts structured questions on the parent issue, applies `GITHUB_NEEDS_INFO_LABEL`, and preserves the worktree. Reply on the issue to resume automatically on the next poll.
+13. Alternatively, @mention the bot on an open issue or pull request (see below) to trigger development mode without adding a label first.
+
+### Tagging the bot
+
+When mention triggers are enabled (`GITHUB_MENTION_TRIGGER_ENABLED`, default on), comment on any open **issue or pull request** in a monitored repository using the configured alias (default `cursor-bot`):
+
+```
+@cursor-bot please implement the fix described above
+```
+
+or the slash form (no GitHub autocomplete required):
+
+```
+/cursor-bot please implement the fix described above
+```
+
+On the next poll the bot:
+
+1. Detects `@alias` or `/alias` (ignoring its own automation comments)
+2. Reacts with 👀 on the mentioning comment(s)
+3. Applies `GITHUB_DEVELOPMENT_ISSUE_LABEL` if missing
+4. Queues **development mode**
+5. Injects the mentioning comment into the agent prompt as maintainer instruction
+
+Behavior differs by target:
+
+- **Issue** — same path as adding the development label: worktree from the base branch, new `auto/issue-*` branch, commit, push, and open a PR
+- **Pull request** — checks out the PR head branch, applies the requested changes, pushes commits back to that branch, and comments on the PR (does not open a new PR). Fork PRs are skipped. Follow-up `@mentions` on the same PR can re-trigger without clearing labels
+
+Set `GITHUB_BOT_USERNAME` in Settings (or env) to the alias people should type (no `@`). It does **not** need to be a real GitHub user or org collaborator. Use commas for multiple aliases (`cursor-bot,my-bot`). Leave empty to fall back to the `gh api user` login. The dashboard shows the trigger under Bot status.
+
+Issue mentions do not re-trigger items that already have `GITHUB_DEVELOPMENT_TRIGGERED_LABEL`, `GITHUB_ERROR_LABEL`, `GITHUB_PROCESSING_LABEL`, or `GITHUB_NEEDS_INFO_LABEL`. PR mentions ignore `GITHUB_DEVELOPMENT_TRIGGERED_LABEL` so you can keep asking for follow-ups; they still skip while processing, errored, or waiting for needs-info.
+
+### Asking questions (needs-info)
+
+During plan or development runs, the agent can pause and ask structured questions on the parent issue:
+
+```bash
+node /path/to/github-issue-cursor-bot/bin/request-needs-info.mjs \
+  --body "1. Should we use Redis or in-memory cache?\n2. Which environments need this?"
+```
+
+Optional context already resolved:
+
+```bash
+node /path/to/github-issue-cursor-bot/bin/request-needs-info.mjs \
+  --established "- Bug reproduces only in production\n- Logs show timeout after 30s" \
+  --body "1. Do we have a staging replica with the same data volume?"
+```
+
+The bot posts a `## Questions for maintainer` comment, applies `cursor-bot-needs-info`, and waits. **Reply on the parent issue** with answers; the bot detects new comments on the next poll, injects them into the prompt, and resumes the preserved worktree/session.
 
 ### Cross-repository sub-issues
 
-Copy `linked-repos.example.json` to `linked-repos.json` (or set `GITHUB_LINKED_REPOS_CONFIG`) to describe other repositories the agent may file work into. Each entry needs:
+Configure linked repos in the web UI (or copy `linked-repos.example.json` to `linked-repos.json` for import on first launch). Each entry needs:
 
 - `id` — short handle the agent passes to the create script
 - `repo` — `owner/name` on GitHub
@@ -137,5 +189,80 @@ Recommended issue lifecycle:
 
 GitHub setup notes:
 
-- Ensure `gh auth status` succeeds in the runtime environment.
+- Ensure `gh auth status` succeeds in the runtime environment (or set `GH_TOKEN` / `GITHUB_TOKEN`).
 - Ensure the runtime can push branches to `origin`.
+
+## Docker (NAS) — Claude Code subscription
+
+Claude-only image for running the bot on a NAS or other headless host. Local worktrees + `claude -p` run inside the container; GitHub access uses `gh` with `GH_TOKEN`.
+
+### Prerequisites
+
+1. Docker Engine + Compose on the NAS (amd64 or arm64).
+2. A fine-grained GitHub PAT in `.env` as `GH_TOKEN` with access to each monitored repo:
+   - Issues: read/write
+   - Pull requests: read/write
+   - Contents: read/write
+   - Metadata: read
+3. Work Claude Code subscription auth (not an Anthropic API key):
+   - On a machine with a browser and Claude Code installed, run `claude setup-token`, then put the printed token in `.env` as `CLAUDE_CODE_OAUTH_TOKEN`.
+   - Do **not** set `ANTHROPIC_API_KEY` in the NAS `.env` — it can override OAuth and switch you to pay-per-token API billing.
+4. Git clones of monitored repos with **HTTPS** `origin` remotes (SSH remotes will not use `GH_TOKEN`).
+
+### Layout
+
+```text
+.
+├── .env                 # GH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN, optional GITHUB_REPO_PATH
+├── data/                # SQLite (persisted)
+├── worktrees/           # Issue worktrees (persisted for needs-info / resume)
+├── repos/               # Mounted clones, e.g. repos/my-repo → /repos/my-repo
+└── claude-home/         # Optional bind for ~/.claude (session cache); OAuth token usually comes from env
+```
+
+### Start
+
+```bash
+cp .env.example .env
+# Edit .env: GH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN, LLM_PROVIDER is forced to claude by compose
+mkdir -p data worktrees repos claude-home
+
+# Clone a repo over HTTPS into ./repos (example)
+git clone https://github.com/OWNER/REPO.git repos/REPO
+# Optional first-run seed in .env:
+# GITHUB_REPO_PATH=/repos/REPO
+# GITHUB_TARGET_REPO=OWNER/REPO
+
+docker compose up -d --build
+```
+
+Open `http://<nas-host>:3847`. Treat the UI as trusted-LAN only (the HTTP API has no auth).
+
+Compose sets:
+
+| Variable | Value |
+|---|---|
+| `LLM_PROVIDER` | `claude` |
+| `CLAUDE_BARE_MODE` | `false` (subscription / OAuth) |
+| `BOT_DATABASE_PATH` | `/app/data/bot.db` |
+| `GITHUB_ISSUE_WORKTREE_ROOT` | `/app/worktrees` |
+
+The entrypoint requires `GH_TOKEN`, runs `gh auth setup-git`, checks Claude credentials, and warns if clones under `/repos` still use SSH remotes.
+
+### Claude auth notes
+
+- **Preferred:** `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` (valid ~1 year on Pro/Max/Team/Enterprise). Refresh before expiry.
+- **Alternative:** interactively `/login` once inside a Linux container with `./claude-home` mounted at `/home/bot/.claude` so credentials land in `.credentials.json`. Copying macOS `~/.claude` alone is not enough — macOS stores tokens in the Keychain.
+- Keep `CLAUDE_BARE_MODE=false`. Bare mode is for API-key CI only.
+
+### Git remotes
+
+If a clone was created with SSH:
+
+```bash
+git -C repos/REPO remote set-url origin https://github.com/OWNER/REPO.git
+```
+
+### Rebuild vs data
+
+Rebuild/redeploy the image freely. Do not wipe `data/`, `worktrees/`, `repos/`, or `claude-home/` unless you intend to reset state or auth.

@@ -10,12 +10,18 @@ import {
   resolveLinkedReposConfigPath,
   type LinkedReposConfig,
 } from "./linked-repos.js";
+import { resolveLinkedReposConfig } from "./config-store.js";
 import {
   appendCreatedSubIssue,
   readWorktreeParentContext,
   type CreatedSubIssueRecord,
   type WorktreeParentContext,
 } from "./worktree-context.js";
+import {
+  appendActivityLog,
+  closeDatabase,
+  openDatabase,
+} from "./db/database.js";
 
 async function runCommand(
   command: string,
@@ -172,35 +178,60 @@ export async function runCreateLinkedIssueCli(argv: string[]): Promise<void> {
   dotenv.config();
   dotenv.config({ path: path.join(repoRoot, ".env"), override: false });
 
+  const db = openDatabase(repoRoot);
   const parsed = parseArgs(argv);
-  const configPath = resolveLinkedReposConfigPath(
-    repoRoot,
-    parsed.configPath ?? process.env.GITHUB_LINKED_REPOS_CONFIG,
-  );
-  const config = await loadLinkedReposConfig(configPath);
-  if (!config || config.repos.length === 0) {
-    throw new Error(
-      `No linked repositories configured. Create ${configPath} or set GITHUB_LINKED_REPOS_CONFIG.`,
+  try {
+    const parent = await readWorktreeParentContext(parsed.worktreePath);
+    if (!parent) {
+      throw new Error(
+        "Parent issue context not found. Run create-linked-issue from an active bot worktree.",
+      );
+    }
+
+    const configOverride =
+      parsed.configPath ?? process.env.GITHUB_LINKED_REPOS_CONFIG;
+    const config = configOverride?.trim()
+      ? await loadLinkedReposConfig(
+          resolveLinkedReposConfigPath(repoRoot, configOverride),
+        )
+      : await resolveLinkedReposConfig({
+          repoRoot,
+          worktreePath: parsed.worktreePath,
+          db,
+          parentRepo: parent.parentRepo,
+        });
+    if (!config || config.repos.length === 0) {
+      throw new Error(
+        "No linked repositories configured. Add linked repos in the web UI, or create linked-repos.json in the bot project root.",
+      );
+    }
+
+    const record = await createLinkedIssue({
+      config,
+      repoId: parsed.repoId,
+      title: parsed.title,
+      body: parsed.body,
+      worktreePath: parsed.worktreePath,
+      parent,
+    });
+
+    appendActivityLog(
+      db,
+      "success",
+      `Created linked issue #${record.number}.`,
+      record.repo,
+      {
+        title: record.title,
+        url: record.url,
+        parentIssueNumber: parent.parentIssueNumber,
+        parentIssueUrl: parent.parentIssueUrl,
+      },
     );
+
+    process.stdout.write(`${JSON.stringify(record, null, 2)}\n`);
+  } finally {
+    closeDatabase();
   }
-
-  const parent = await readWorktreeParentContext(parsed.worktreePath);
-  if (!parent) {
-    throw new Error(
-      "Parent issue context not found. Run create-linked-issue from an active bot worktree.",
-    );
-  }
-
-  const record = await createLinkedIssue({
-    config,
-    repoId: parsed.repoId,
-    title: parsed.title,
-    body: parsed.body,
-    worktreePath: parsed.worktreePath,
-    parent,
-  });
-
-  process.stdout.write(`${JSON.stringify(record, null, 2)}\n`);
 }
 
 const isMain = process.argv[1] &&

@@ -2,3 +2,10 @@ node_modules/
 .env
 dist/
 linked-repos.json
+data/
+worktrees/
+repos/
+claude-home/
+claude.json
+*.db
+logs
